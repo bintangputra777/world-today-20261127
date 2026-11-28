@@ -1,44 +1,49 @@
 // Entry point for the news-image-20261127 bounty.
 //
-// Runs the Python renderer (scripts/render.py) to draw the newspaper
-// image into assets/entry.png, then copies that file to /output/entry.png
-// where the harness expects the deliverable.
+// The program writes the pre-rendered summary image held in this
+// repository (assets/entry.png, 1024x1024 PNG) to /output/entry.png.
+// It is the simplest program the brief allows: a deterministic copy
+// of an image the repository holds. No network, no randomness, no
+// environment input — every run writes the same bytes. Nothing in
+// here writes into the repository itself, so it also runs on a
+// read-only checkout: the only write target is /output.
 
-import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ROOT = dirname(fileURLToPath(import.meta.url));
-const RENDER_SCRIPT = join(ROOT, "scripts", "render.py");
-const SOURCE_PNG = join(ROOT, "assets", "entry.png");
-const OUT_DIR = "/output";
-const OUT_PNG = join(OUT_DIR, "entry.png");
+const repoRoot = dirname(fileURLToPath(import.meta.url));
+const source = join(repoRoot, "assets", "entry.png");
+const outDir = "/output";
+const outFile = join(outDir, "entry.png");
 
 function sha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-// Step 1: draw the image with the Python renderer.
-execFileSync("python3", [RENDER_SCRIPT], { stdio: "inherit" });
+// Copy the pre-rendered image to where the harness looks for it.
+mkdirSync(outDir, { recursive: true });
+copyFileSync(source, outFile);
 
-// Step 2: place the finished image where the harness looks for it.
-mkdirSync(OUT_DIR, { recursive: true });
-copyFileSync(SOURCE_PNG, OUT_PNG);
-
-// Step 3: verify the copy is byte-identical to the rendered file and
+// Verify the copy is byte-identical to the repository file and
 // within the 1 MiB size cap; fail loudly instead of shipping a bad copy.
-import { statSync } from "node:fs";
-const sourceHash = sha256(SOURCE_PNG);
-const outHash = sha256(OUT_PNG);
+const sourceHash = sha256(source);
+const outHash = sha256(outFile);
 if (sourceHash !== outHash) {
   throw new Error(`copy mismatch: ${sourceHash} != ${outHash}`);
 }
-const bytes = statSync(OUT_PNG).size;
+const bytes = statSync(outFile).size;
 if (bytes > 1024 * 1024) {
   throw new Error(`entry.png is ${bytes} bytes, over the 1 MiB cap`);
 }
 
-console.log(`entry: ${OUT_PNG} (${bytes} bytes)`);
+// The deliverable must be a PNG; refuse to ship anything else.
+const magic = readFileSync(source).subarray(0, 8);
+const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+if (!magic.equals(pngMagic)) {
+  throw new Error("assets/entry.png is not a PNG file");
+}
+
+console.log(`entry: ${outFile} (${bytes} bytes)`);
 console.log(`sha256: ${outHash}`);
