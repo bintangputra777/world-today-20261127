@@ -1,156 +1,252 @@
 #!/usr/bin/env python3
-"""Render the news-summary image for the make.fun bounty
+"""Draw the 27 November 2026 world-news summary as a 1024x1024 PNG.
+
+This is the entry image for the make.fun bounty
 "Sum up 27 November's world news in one image" (news-image-20261127).
 
-Output: assets/entry.png — 1024x1024 PNG, drawn in code with PIL only
-(no AI image generation, no network, no external assets).
-
-Layout (verified on earlier editions): navy masthead band, a kicker line,
-five numbered story rows, and a two-line footer. Headlines must fit one
-line; summaries wrap to at most two lines — the script raises if either
-overflows, so a bad fit fails loudly instead of shipping clipped text.
+Everything is drawn in code with Pillow only: no generated pictures,
+no network calls, no files read from disk apart from the fonts.
+The picture is a newspaper front page — a navy masthead, a kicker line,
+five numbered stories, and a two-line footer. Headlines are single-line
+by construction and summaries are capped at two lines; the script
+aborts with an error instead of silently shipping clipped text.
 """
-import textwrap
+
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-W, H = 1024, 1024
-OUT = Path(__file__).resolve().parent.parent / "assets" / "entry.png"
+# ---------------------------------------------------------------------------
+# Page geometry and colours
+# ---------------------------------------------------------------------------
 
-PAPER = (250, 247, 240)      # warm off-white
-NAVY = (16, 38, 59)          # header band
-INK = (20, 32, 46)           # headline ink
-BODY = (61, 74, 87)          # summary ink
-MUTED = (120, 128, 138)      # footer / rules
-GOLD = (232, 179, 75)        # date line
-RULE = (214, 208, 196)       # divider lines
+PAGE_W, PAGE_H = 1024, 1024
 
-FONT_DIR = Path("/usr/share/fonts/truetype/dejavu")
-SERIF_B = ImageFont.truetype(str(FONT_DIR / "DejaVuSerif-Bold.ttf"), 66)
-SERIF_I = ImageFont.truetype(str(FONT_DIR / "DejaVuSerif.ttf"), 24)
-SANS_B = ImageFont.truetype(str(FONT_DIR / "DejaVuSans-Bold.ttf"), 31)
-SANS = ImageFont.truetype(str(FONT_DIR / "DejaVuSans.ttf"), 23)
-SANS_SM = ImageFont.truetype(str(FONT_DIR / "DejaVuSans.ttf"), 20)
-TAG = ImageFont.truetype(str(FONT_DIR / "DejaVuSans-Bold.ttf"), 21)
-NUM = ImageFont.truetype(str(FONT_DIR / "DejaVuSans-Bold.ttf"), 26)
+PAPER_BG = (250, 247, 240)    # warm off-white page
+BAND_NAVY = (16, 38, 59)      # masthead band
+HEAD_INK = (20, 32, 46)       # headline ink
+BODY_INK = (61, 74, 87)       # summary ink
+FAINT_INK = (120, 128, 138)   # footer and rules
+DATE_GOLD = (232, 179, 75)    # masthead date line
+DIVIDER = (214, 208, 196)     # hairline rules
 
-STORIES = [
-    {
-        "tag": "EUROPE",
-        "color": (29, 78, 137),
-        "headline": "EU summit fails on Ukraine funding",
-        "summary": "No deal on the 2028–2034 budget or a €45bn loan for Ukraine; 24 states backed the loan for 2027, with a final decision pushed to December.",
-    },
-    {
-        "tag": "MIDDLE EAST",
-        "color": (194, 65, 12),
-        "headline": "Houthi missile hits Saudi Aramco refinery",
-        "summary": "Houthi forces hit Aramco's Jazan refinery, killing one Nepali worker; the coalition says it struck 50 Houthi targets and Riyadh was hit again.",
-    },
-    {
-        "tag": "UKRAINE",
-        "color": (109, 40, 217),
-        "headline": "Russia launches 155 drones overnight",
-        "summary": "Russia fires 155 drones at Ukraine overnight, including 83 jet-powered Shaheds; defences down 110, one man is killed in Zaporizhzhia.",
-    },
-    {
-        "tag": "ELECTION",
-        "color": (15, 118, 110),
-        "headline": "New Zealand parliament deadlocked",
-        "summary": "The ruling coalition holds 65 of 130 seats, one short of a majority; the new Opportunity Party, with 7 seats, becomes kingmaker.",
-    },
-    {
-        "tag": "CYBER",
-        "color": (180, 35, 24),
-        "headline": "Hackers breach US Air Force cloud",
-        "summary": "Hackers breach Cloud One, the computing platform used by the US Air Force, sources tell Reuters, renewing focus on military cyber defences.",
-    },
-]
+MARGIN = 48                   # side margin for rules and text blocks
+TEXT_LEFT = 132               # x where tag / headline / summary start
+TEXT_WIDTH = PAGE_W - MARGIN - TEXT_LEFT   # 844 px of text width
+
+FIRST_ROW_Y = 204             # top of story row 1
+ROW_HEIGHT = 140              # height of one story row
+ROW_GAP = 8                   # vertical gap between rows
+
+TARGET = Path(__file__).resolve().parents[1] / "assets" / "entry.png"
 
 
-def wrap_two(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_w: int) -> list[str]:
-    """Greedy word wrap capped at two lines; raises if the text needs more."""
-    words = text.split()
-    lines, cur = [], ""
-    for w in words:
-        trial = f"{cur} {w}".strip()
-        if draw.textlength(trial, font=font) <= max_w:
-            cur = trial
+def load_font(filename: str, size: int) -> ImageFont.FreeTypeFont:
+    """Load a DejaVu face from the system font directory."""
+    base = Path("/usr/share/fonts/truetype/dejavu")
+    return ImageFont.truetype(str(base / filename), size)
+
+
+class Type:
+    """All typefaces used on the page, loaded once."""
+
+    masthead = load_font("DejaVuSerif-Bold.ttf", 66)
+    kicker = load_font("DejaVuSerif.ttf", 24)
+    headline = load_font("DejaVuSans-Bold.ttf", 31)
+    summary = load_font("DejaVuSans.ttf", 23)
+    small = load_font("DejaVuSans.ttf", 20)
+    section = load_font("DejaVuSans-Bold.ttf", 21)
+    numeral = load_font("DejaVuSans-Bold.ttf", 26)
+
+
+# ---------------------------------------------------------------------------
+# The five stories
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Story:
+    section: str
+    accent: tuple
+    headline: str
+    summary: str
+
+
+STORIES = (
+    Story(
+        section="EUROPE",
+        accent=(29, 78, 137),
+        headline="EU summit fails on Ukraine funding",
+        summary=(
+            "No deal on the 2028–2034 budget or a €45bn loan for Ukraine; "
+            "24 states backed the loan for 2027, with a final decision "
+            "pushed to December."
+        ),
+    ),
+    Story(
+        section="MIDDLE EAST",
+        accent=(194, 65, 12),
+        headline="Houthi missile hits Saudi Aramco refinery",
+        summary=(
+            "Houthi forces hit Aramco's Jazan refinery, killing one Nepali "
+            "worker; the coalition says it struck 50 Houthi targets and "
+            "Riyadh was hit again."
+        ),
+    ),
+    Story(
+        section="UKRAINE",
+        accent=(109, 40, 217),
+        headline="Russia launches 155 drones overnight",
+        summary=(
+            "Russia fires 155 drones at Ukraine overnight, including 83 "
+            "jet-powered Shaheds; defences down 110, one man is killed "
+            "in Zaporizhzhia."
+        ),
+    ),
+    Story(
+        section="ELECTION",
+        accent=(15, 118, 110),
+        headline="New Zealand parliament deadlocked",
+        summary=(
+            "The ruling coalition holds 65 of 130 seats, one short of a "
+            "majority; the new Opportunity Party, with 7 seats, becomes "
+            "kingmaker."
+        ),
+    ),
+    Story(
+        section="CYBER",
+        accent=(180, 35, 24),
+        headline="Hackers breach US Air Force cloud",
+        summary=(
+            "Hackers breach Cloud One, the computing platform used by the "
+            "US Air Force, sources tell Reuters, renewing focus on "
+            "military cyber defences."
+        ),
+    ),
+)
+
+
+# ---------------------------------------------------------------------------
+# Text fitting helpers
+# ---------------------------------------------------------------------------
+
+
+def break_into_lines(
+    pen: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, limit: int
+) -> list:
+    """Split `text` into at most two lines that fit `limit` pixels.
+
+    Words are added one at a time to the current line; when the next word
+    would overflow, the line is closed and a new one starts. Anything
+    needing a third line is a hard error, not a silent crop.
+    """
+    lines = []
+    current = ""
+    for word in text.split():
+        candidate = word if not current else f"{current} {word}"
+        if pen.textlength(candidate, font=font) <= limit:
+            current = candidate
         else:
-            lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
     if len(lines) > 2:
-        raise ValueError(f"summary needs {len(lines)} lines (>2): {text!r}")
+        raise ValueError(f"summary overflows to {len(lines)} lines: {text!r}")
     return lines
 
 
-def check_headline(draw: ImageDraw.ImageDraw, text: str, max_w: int) -> None:
-    """Headlines are drawn on a single line; fail loudly if one is too wide."""
-    w = draw.textlength(text, font=SANS_B)
-    if w > max_w:
-        raise ValueError(f"headline too wide ({w:.0f}px > {max_w}px): {text!r}")
+def ensure_single_line(
+    pen: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, limit: int
+) -> None:
+    """Headlines live on one line; abort if the text is too wide."""
+    width = pen.textlength(text, font=font)
+    if width > limit:
+        raise ValueError(f"headline {width:.0f}px exceeds {limit}px: {text!r}")
 
 
-def main() -> None:
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
+# ---------------------------------------------------------------------------
+# Page painter
+# ---------------------------------------------------------------------------
 
-    # --- Masthead band ---
-    d.rectangle([0, 0, W, 148], fill=NAVY)
-    title = "THE WORLD TODAY"
-    tw = d.textlength(title, font=SERIF_B)
-    d.text(((W - tw) / 2, 26), title, font=SERIF_B, fill=(255, 255, 255))
-    date = "F R I D A Y  ·  2 7  N O V E M B E R  2 0 2 6"
-    dw = d.textlength(date, font=SANS_SM)
-    d.text(((W - dw) / 2, 106), date, font=SANS_SM, fill=GOLD)
 
-    # --- Kicker ---
-    kick = "Five stories that defined the day"
-    kw = d.textlength(kick, font=SERIF_I)
-    d.text(((W - kw) / 2, 160), kick, font=SERIF_I, fill=BODY)
-    d.line([48, 196, W - 48, 196], fill=RULE, width=2)
+class Page:
+    """A blank sheet plus the drawing helpers for each page element."""
 
-    # --- Story rows ---
-    text_x = 132
-    text_w = W - 48 - text_x  # 844
-    row_top = 204
-    row_h = 140
-    gap = 8
-    for i, s in enumerate(STORIES):
-        y = row_top + i * (row_h + gap)
-        # number disc
-        d.ellipse([48, y + 8, 104, y + 64], fill=s["color"])
-        num = f"{i + 1}"
-        nw = d.textlength(num, font=NUM)
-        d.text((48 + (56 - nw) / 2, y + 18), num, font=NUM, fill=(255, 255, 255))
-        # tag line
-        d.text((text_x, y + 2), s["tag"], font=TAG, fill=s["color"])
-        # headline (single line, width-checked)
-        check_headline(d, s["headline"], text_w)
-        d.text((text_x, y + 30), s["headline"], font=SANS_B, fill=INK)
-        # summary (at most two lines)
-        lines = wrap_two(d, s["summary"], SANS, text_w)
-        for j, line in enumerate(lines):
-            d.text((text_x, y + 74 + j * 30), line, font=SANS, fill=BODY)
-        # divider (not after the last row)
-        if i < len(STORIES) - 1:
-            d.line([48, y + row_h - 4, W - 48, y + row_h - 4], fill=RULE, width=2)
+    def __init__(self) -> None:
+        self.sheet = Image.new("RGB", (PAGE_W, PAGE_H), PAPER_BG)
+        self.pen = ImageDraw.Draw(self.sheet)
 
-    # --- Footer ---
-    foot = "Summarised from major news outlets  ·  27 November 2026"
-    fw = d.textlength(foot, font=SANS_SM)
-    d.text(((W - fw) / 2, 966), foot, font=SANS_SM, fill=MUTED)
-    note = "Code-rendered summary image"
-    nw = d.textlength(note, font=SANS_SM)
-    d.text(((W - nw) / 2, 992), note, font=SANS_SM, fill=MUTED)
+    def centred(self, text: str, top: int, font, colour) -> None:
+        """Draw `text` horizontally centred at vertical position `top`."""
+        width = self.pen.textlength(text, font=font)
+        self.pen.text(((PAGE_W - width) / 2, top), text, font=font, fill=colour)
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    img.save(OUT, format="PNG", optimize=True)
-    print(f"wrote {OUT}  {OUT.stat().st_size} bytes  {img.size}")
+    def hrule(self, top: int) -> None:
+        """A hairline rule spanning the margins."""
+        self.pen.line([MARGIN, top, PAGE_W - MARGIN, top], fill=DIVIDER, width=2)
+
+    def draw_masthead(self) -> None:
+        self.pen.rectangle([0, 0, PAGE_W, 148], fill=BAND_NAVY)
+        self.centred("THE WORLD TODAY", 26, Type.masthead, (255, 255, 255))
+        spaced = "F R I D A Y  ·  2 7  N O V E M B E R  2 0 2 6"
+        self.centred(spaced, 106, Type.small, DATE_GOLD)
+
+    def draw_kicker(self) -> None:
+        self.centred("Five stories that defined the day", 160, Type.kicker, BODY_INK)
+        self.hrule(196)
+
+    def draw_story(self, index: int, story: Story) -> None:
+        top = FIRST_ROW_Y + index * (ROW_HEIGHT + ROW_GAP)
+
+        # Numbered disc on the left.
+        self.pen.ellipse([48, top + 8, 104, top + 64], fill=story.accent)
+        digit = str(index + 1)
+        digit_w = self.pen.textlength(digit, font=Type.numeral)
+        digit_x = 48 + (56 - digit_w) / 2
+        self.pen.text((digit_x, top + 18), digit, font=Type.numeral, fill=(255, 255, 255))
+
+        # Section label, headline, then the (max two-line) summary.
+        self.pen.text((TEXT_LEFT, top + 2), story.section, font=Type.section, fill=story.accent)
+        ensure_single_line(self.pen, story.headline, Type.headline, TEXT_WIDTH)
+        self.pen.text((TEXT_LEFT, top + 30), story.headline, font=Type.headline, fill=HEAD_INK)
+        wrapped = break_into_lines(self.pen, story.summary, Type.summary, TEXT_WIDTH)
+        for offset, line in enumerate(wrapped):
+            self.pen.text((TEXT_LEFT, top + 74 + offset * 30), line, font=Type.summary, fill=BODY_INK)
+
+        # Hairline under every row except the last.
+        if index < len(STORIES) - 1:
+            self.pen.line(
+                [MARGIN, top + ROW_HEIGHT - 4, PAGE_W - MARGIN, top + ROW_HEIGHT - 4],
+                fill=DIVIDER,
+                width=2,
+            )
+
+    def draw_footer(self) -> None:
+        self.centred(
+            "Summarised from major news outlets  ·  27 November 2026",
+            966,
+            Type.small,
+            FAINT_INK,
+        )
+        self.centred("Code-rendered summary image", 992, Type.small, FAINT_INK)
+
+    def save(self) -> None:
+        TARGET.parent.mkdir(parents=True, exist_ok=True)
+        self.sheet.save(TARGET, format="PNG", optimize=True)
+        print(f"wrote {TARGET}  {TARGET.stat().st_size} bytes  {self.sheet.size}")
+
+
+def build() -> None:
+    page = Page()
+    page.draw_masthead()
+    page.draw_kicker()
+    for position, story in enumerate(STORIES):
+        page.draw_story(position, story)
+    page.draw_footer()
+    page.save()
 
 
 if __name__ == "__main__":
-    main()
+    build()
